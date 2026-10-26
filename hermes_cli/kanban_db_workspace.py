@@ -363,8 +363,9 @@ def _cleanup_workspace(conn: sqlite3.Connection, task_id: str) -> None:
     """Remove a task's scratch workspace dir and kill its stale tmux session.
     Called from :func:`complete_task` after the transaction commits; best-effort
     so cleanup never blocks completion. ``scratch`` is removed; ``worktree``
-    only when provably free of work (clean tree, every commit reachable from a
-    remote-tracking ref); ``dir`` is intentionally preserved."""
+    only when it is kanban's own ``<repo>/.worktrees/<task-id>`` and provably
+    free of work (clean tree, every commit reachable from a remote-tracking
+    ref); ``dir`` is intentionally preserved."""
     try:
         row = conn.execute(_WORKSPACE_ROW_SQL, (task_id,)).fetchone()
         if not row:
@@ -423,15 +424,43 @@ def _cleanup_workspace(conn: sqlite3.Connection, task_id: str) -> None:
         pass  # best-effort — never block completion
 
 
+def _is_kanban_owned_worktree(wp: Path, task_id: str, common: Path) -> bool:
+    """True iff *wp* is ``<checkout>/.worktrees/<task_id>`` of the repo owning *common*.
+
+    That is the only path kanban itself mints (:func:`_anchored_worktree` and
+    the different-branch fallback). Everything else a task can point at is
+    adopted: an explicit ``worktree:<path>`` reusing an existing worktree, the
+    legacy reuse of another branch's checkout, a user-chosen concrete path.
+    The anchor may itself be a linked worktree (a board ``default_workdir``
+    on one), hence the toplevel + common-dir check rather than ``common.parent``.
+    """
+    resolved = wp.resolve(strict=False)
+    anchor = resolved.parent.parent
+    if _path_key(resolved) != _path_key(anchor / ".worktrees" / task_id):
+        return False
+    out = _kb._git_out(
+        anchor, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"
+    )
+    lines = out.splitlines() if out else []
+    return (
+        len(lines) == 2
+        and _path_key(Path(lines[0]).resolve(strict=False)) == _path_key(anchor)
+        and _path_key(Path(lines[1]).resolve(strict=False)) == _path_key(common)
+    )
+
+
 def _cleanup_worktree_workspace(
     task_id: str, path: str, branch_name: Optional[str] = None
 ) -> None:
-    """Remove a finished task's linked git worktree when it holds no work.
-    Mirrors the CLI startup pruner (``cli._prune_stale_worktrees``): removal
-    requires a clean tree AND every commit reachable from a remote-tracking
-    ref; any doubt (dirty, unpushed, unresolvable repo, failing git) preserves
-    it. The auto-generated ``wt/<task-id>`` branch is deleted with it; custom
-    branches are kept. Best-effort."""
+    """Remove a finished task's linked git worktree when kanban created it and
+    it holds no work. Only the canonical ``<repo>/.worktrees/<task-id>`` is
+    ever removed (:func:`_is_kanban_owned_worktree`); adopted or user-supplied
+    worktrees are always preserved. Mirrors the CLI startup pruner
+    (``cli._prune_stale_worktrees``): removal requires a clean tree AND every
+    commit reachable from a remote-tracking ref; any doubt (dirty, unpushed,
+    unresolvable repo, failing git) preserves it. Only the auto-generated
+    ``wt/<task-id>`` branch is deleted with it; custom branches (other
+    ``wt/*`` names included) are kept. Best-effort."""
     try:
         from hermes_cli.worktree_ops import _worktree_has_unpushed_commits, _worktree_is_dirty
     except Exception:
@@ -446,6 +475,13 @@ def _cleanup_worktree_workspace(
         repo_root = common.parent
         if _path_key(wp.resolve(strict=False)) == _path_key(repo_root.resolve(strict=False)):
             return  # never remove the main checkout
+        if not _is_kanban_owned_worktree(wp, task_id, common):
+            _kb._log.info(
+                "Preserving worktree for task %s: %s is not kanban's own "
+                "<repo>/.worktrees/%s (adopted or user-supplied worktrees are never removed)",
+                task_id, wp, task_id,
+            )
+            return
         if _worktree_is_dirty(str(wp), str(repo_root)) or _worktree_has_unpushed_commits(str(wp)):
             _kb._log.info(
                 "Preserving worktree for task %s: dirty or unpushed work at %s",
@@ -489,9 +525,9 @@ def _cleanup_worktree_workspace(
             )
             return
         _kb._log.debug("Removed worktree workspace: %s", wp)
-        branch = (branch_name or "").strip() or f"wt/{task_id}"
-        if branch.startswith("wt/"):
-            _git(repo_root, "branch", "-D", branch, timeout=30)
+        auto_branch = f"wt/{task_id}"
+        if ((branch_name or "").strip() or auto_branch) == auto_branch:
+            _git(repo_root, "branch", "-D", auto_branch, timeout=30)
     except Exception:
         pass  # best-effort — never block completion
 
@@ -793,7 +829,9 @@ def resolve_workspace(task: Task, *, board: Optional[str] = None) -> Path:
     dispatcher's CWD — confused-deputy traversal). ``worktree``: a linked git
     worktree; a repo-root ``workspace_path`` anchors ``<repo>/.worktrees/<id>``,
     a concrete path is created/reused, none -> the board's ``default_workdir``
-    (raises if unset rather than guessing). Persist via ``set_workspace_path``.
+    (raises if unset rather than guessing). Teardown only ever removes the
+    canonical ``<repo>/.worktrees/<id>``; a reused or user-chosen worktree is
+    the user's to keep. Persist via ``set_workspace_path``.
     """
     kind = task.workspace_kind or "scratch"
     if kind == "worktree":

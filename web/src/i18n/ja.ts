@@ -735,6 +735,13 @@ export const ja: Translations = {
     reclaimFailed: "回収に失敗しました: ",
     reassignedMessage: "{id} を {profile} に再割り当てしました。",
     reassignFailed: "再割り当てに失敗しました: ",
+    openSession: "\u25B6 Open session",
+    openSessionBusy: "Opening…",
+    openSessionTitle:
+      "Open this task's Claude Code session in Warp: attach its tmux session, else resume the recorded Claude session, else resume the one Claude transcript written for the workspace during the run, else start claude in the workspace",
+    openSessionLaunched: "Opened in Warp ({mode}): {command}",
+    openSessionManual: "{error} — run it yourself: {command}",
+    openSessionFailed: "Open session failed: ",
     selectForBulk: "一括操作のために選択",
     clickToEdit: "クリックして編集",
     clickToEditAssignee: "クリックして担当者を編集",

@@ -744,6 +744,13 @@ export const ga: Translations = {
     reclaimFailed: "Theip ar an athéileamh: ",
     reassignedMessage: "Athshannadh {id} chuig {profile}.",
     reassignFailed: "Theip ar an athshannadh: ",
+    openSession: "\u25B6 Open session",
+    openSessionBusy: "Opening…",
+    openSessionTitle:
+      "Open this task's Claude Code session in Warp: attach its tmux session, else resume the recorded Claude session, else resume the one Claude transcript written for the workspace during the run, else start claude in the workspace",
+    openSessionLaunched: "Opened in Warp ({mode}): {command}",
+    openSessionManual: "{error} — run it yourself: {command}",
+    openSessionFailed: "Open session failed: ",
     selectForBulk: "Roghnaigh do ghníomhartha cnuasaigh",
     clickToEdit: "Cliceáil chun eagarthóireacht a dhéanamh",
     clickToEditAssignee: "Cliceáil chun an sannaí a chur in eagar",

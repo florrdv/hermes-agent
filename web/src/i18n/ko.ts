@@ -735,6 +735,13 @@ export const ko: Translations = {
     reclaimFailed: "회수 실패: ",
     reassignedMessage: "{id}을(를) {profile}(으)로 재지정했습니다.",
     reassignFailed: "재지정 실패: ",
+    openSession: "\u25B6 Open session",
+    openSessionBusy: "Opening…",
+    openSessionTitle:
+      "Open this task's Claude Code session in Warp: attach its tmux session, else resume the recorded Claude session, else resume the one Claude transcript written for the workspace during the run, else start claude in the workspace",
+    openSessionLaunched: "Opened in Warp ({mode}): {command}",
+    openSessionManual: "{error} — run it yourself: {command}",
+    openSessionFailed: "Open session failed: ",
     selectForBulk: "일괄 작업을 위해 선택",
     clickToEdit: "클릭하여 편집",
     clickToEditAssignee: "클릭하여 담당자 편집",

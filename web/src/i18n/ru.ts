@@ -736,6 +736,13 @@ export const ru: Translations = {
     reclaimFailed: "Не удалось вернуть: ",
     reassignedMessage: "{id} переназначена на {profile}.",
     reassignFailed: "Не удалось переназначить: ",
+    openSession: "\u25B6 Open session",
+    openSessionBusy: "Opening…",
+    openSessionTitle:
+      "Open this task's Claude Code session in Warp: attach its tmux session, else resume the recorded Claude session, else resume the one Claude transcript written for the workspace during the run, else start claude in the workspace",
+    openSessionLaunched: "Opened in Warp ({mode}): {command}",
+    openSessionManual: "{error} — run it yourself: {command}",
+    openSessionFailed: "Open session failed: ",
     selectForBulk: "Выбрать для массовых действий",
     clickToEdit: "Нажмите, чтобы изменить",
     clickToEditAssignee: "Нажмите, чтобы изменить исполнителя",

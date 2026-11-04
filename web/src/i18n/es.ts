@@ -736,6 +736,13 @@ export const es: Translations = {
     reclaimFailed: "Error al recuperar: ",
     reassignedMessage: "Reasignado {id} a {profile}.",
     reassignFailed: "Error al reasignar: ",
+    openSession: "\u25B6 Open session",
+    openSessionBusy: "Opening…",
+    openSessionTitle:
+      "Open this task's Claude Code session in Warp: attach its tmux session, else resume the recorded Claude session, else resume the one Claude transcript written for the workspace during the run, else start claude in the workspace",
+    openSessionLaunched: "Opened in Warp ({mode}): {command}",
+    openSessionManual: "{error} — run it yourself: {command}",
+    openSessionFailed: "Open session failed: ",
     selectForBulk: "Seleccionar para acciones por lotes",
     clickToEdit: "Haz clic para editar",
     clickToEditAssignee: "Haz clic para editar el asignado",

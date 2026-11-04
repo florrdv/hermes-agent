@@ -731,6 +731,13 @@ export const zh: Translations = {
     reclaimFailed: "收回失败：",
     reassignedMessage: "已将 {id} 重新分配给 {profile}。",
     reassignFailed: "重新分配失败：",
+    openSession: "\u25B6 Open session",
+    openSessionBusy: "Opening…",
+    openSessionTitle:
+      "Open this task's Claude Code session in Warp: attach its tmux session, else resume the recorded Claude session, else resume the one Claude transcript written for the workspace during the run, else start claude in the workspace",
+    openSessionLaunched: "Opened in Warp ({mode}): {command}",
+    openSessionManual: "{error} — run it yourself: {command}",
+    openSessionFailed: "Open session failed: ",
     selectForBulk: "选择以进行批量操作",
     clickToEdit: "点击编辑",
     clickToEditAssignee: "点击编辑负责人",

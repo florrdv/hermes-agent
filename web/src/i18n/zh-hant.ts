@@ -735,6 +735,13 @@ export const zhHant: Translations = {
     reclaimFailed: "收回失敗：",
     reassignedMessage: "已將 {id} 重新指派給 {profile}。",
     reassignFailed: "重新指派失敗：",
+    openSession: "\u25B6 Open session",
+    openSessionBusy: "Opening…",
+    openSessionTitle:
+      "Open this task's Claude Code session in Warp: attach its tmux session, else resume the recorded Claude session, else resume the one Claude transcript written for the workspace during the run, else start claude in the workspace",
+    openSessionLaunched: "Opened in Warp ({mode}): {command}",
+    openSessionManual: "{error} — run it yourself: {command}",
+    openSessionFailed: "Open session failed: ",
     selectForBulk: "選取以進行批次操作",
     clickToEdit: "點擊以編輯",
     clickToEditAssignee: "點擊以編輯負責人",

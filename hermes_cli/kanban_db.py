@@ -1473,8 +1473,8 @@ def assign_task(conn: sqlite3.Connection, task_id: str, profile: Optional[str]) 
             )
         else:
             conn.execute("UPDATE tasks SET assignee = ? WHERE id = ?", (profile, task_id))
-        # ``from`` lets the respawn guard tell a real handoff (dev→closer) from
-        # a no-op re-assign or an unassign, which must not lift ``active_pr``.
+        # ``from`` lets readers tell a real handoff (dev→closer) from a no-op
+        # re-assign or an unassign.
         _append_event(
             conn, task_id, "assigned", {"assignee": profile, "from": row["assignee"]},
         )

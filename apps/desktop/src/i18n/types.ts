@@ -4214,6 +4214,9 @@ export interface Translations extends NoticeTranslations {
     readOnlyTranscriptTitle: string
     readOnlyTranscriptBody: string
     readOnlyTranscriptSendBlocked: string
+    workerSessionLive: string
+    workerSessionFinished: string
+    workerSessionOpenCard: string
     resumeStrandedTitle: string
     resumeStrandedBody: string
     poolSlotTimeoutBody: string

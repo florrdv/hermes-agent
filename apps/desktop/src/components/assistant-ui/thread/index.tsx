@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { createContext, memo, useCallback, useContext, useMemo, useRef, useState } from 'react'
 
+import { useWorkerSession } from '@/app/chat/use-worker-session'
 import { ChatEmptySlot } from '@/components/assistant-ui/chat-empty-slot'
 import { AssistantMessage } from '@/components/assistant-ui/thread/assistant-message'
 import { ThreadMessageList } from '@/components/assistant-ui/thread/list'
@@ -78,11 +79,18 @@ export const Thread = memo(function Thread({
   // A signed-out Webapp tab keeps no conversation on the page under its sign-in view; the
   // messages mount again from the session once the tab signs back in.
   const signedOut = useStore($webappSignedOut)
+  const workerSession = useWorkerSession()
 
   if (isHistorical) {
     onBranchInNewChat = undefined
     onCancel = undefined
     onDismissError = undefined
+    onRestoreToMessage = undefined
+  }
+
+  // A kanban worker's transcript is read-only: no branch or rewind (worker-sessions.ts).
+  if (workerSession) {
+    onBranchInNewChat = undefined
     onRestoreToMessage = undefined
   }
 

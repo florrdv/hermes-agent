@@ -18,6 +18,7 @@
 import {
   atom,
   captureGatewayFileDownload,
+  captureGatewayFileRead,
   host,
   type PluginOs,
   type PluginRestOptions,
@@ -34,13 +35,18 @@ import type {
   BoardImportResult,
   BoardMeta,
   BoardsResponse,
+  FilePatch,
+  KanbanAttachment,
   KanbanBoard,
   KanbanProfile,
   KanbanProject,
   KanbanTask,
   KanbanTaskDetail,
+  OpenClaudeSessionResult,
   OrchestrationSettings,
+  TaskChanges,
   TaskEstimate,
+  TaskTimeline,
   WorkerLog
 } from './types'
 
@@ -430,10 +436,23 @@ export const fetchBoard = (archived: boolean) =>
 
 export const fetchTask = async (id: string) => {
   const downloadAttachment = captureGatewayFileDownload()
+  const readAttachment = captureGatewayFileRead()
   const detail = await call<KanbanTaskDetail>(withBoard(`/tasks/${id}`))
 
-  return { ...detail, downloadAttachment }
+  return { ...detail, downloadAttachment, readAttachment }
 }
+
+/** The card's merged Live feed; pass the previous page's `cursor` as `since`
+ *  to get only what arrived after it. */
+export const getTaskTimeline = (id: string, since?: string) =>
+  call<TaskTimeline>(withBoard(`/tasks/${id}/timeline`, since ? { since } : {}))
+
+/** The workspace's changes since the task's base commit (`GET /tasks/:id/changes`). */
+export const getTaskChanges = (id: string) => call<TaskChanges>(withBoard(`/tasks/${id}/changes`))
+
+/** One changed file's unified patch; only paths listed by {@link getTaskChanges} resolve. */
+export const getTaskFilePatch = (id: string, file: string) =>
+  call<FilePatch>(withBoard(`/tasks/${id}/changes`, { file }))
 
 /** Worker stdout/stderr tail (last 16 KiB — plenty for the drawer). */
 export const fetchLog = (id: string) => call<WorkerLog>(withBoard(`/tasks/${id}/log`, { tail: '16384' }))
@@ -496,16 +515,44 @@ export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
     })
   )
 
+/** A comment on a blocked/scheduled/review/done card sends it back to ready
+ *  (`todo` while a parent is open; `reopened` + `status` report it), so it
+ *  nudges the dispatcher like a status move. Running cards stay running. */
 export const addComment = (id: string, body: string) =>
-  call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { author: 'desktop', body } })
+  nudged(
+    call<{ ok: boolean; reopened?: boolean; status?: string | null }>(withBoard(`/tasks/${id}/comments`), {
+      method: 'POST',
+      body: { author: 'desktop', body }
+    })
+  )
 
 export const reassignTask = (id: string, profile: string) =>
   nudged(call(withBoard(`/tasks/${id}/reassign`), { method: 'POST', body: { profile, reclaim_first: true } }))
 
 export const reclaimTask = (id: string) => nudged(call(withBoard(`/tasks/${id}/reclaim`), { method: 'POST', body: {} }))
 
+/** Open the card's Claude Code session in Warp on the backend host. Warp being
+ *  unavailable is a 200 with `launched: false` + `error`, not a rejection. */
+export const openClaudeSession = (id: string) =>
+  call<OpenClaudeSessionResult>(withBoard(`/tasks/${id}/open-session`), { method: 'POST', body: {} })
+
 export const uploadAttachment = (id: string, upload: { filename: string; contentType?: string; bytes: ArrayBuffer }) =>
-  call(withBoard(`/tasks/${id}/attachments`), { method: 'POST', upload })
+  call<{ attachment: KanbanAttachment | null }>(withBoard(`/tasks/${id}/attachments`), { method: 'POST', upload })
+
+/** Deletes an attachment on the board and backend selected NOW. A deferred
+ *  discard must not follow a later switch: attachment ids are per board, so
+ *  the same id elsewhere names someone else's file. After a backend switch it
+ *  does nothing. */
+export function captureAttachmentDelete() {
+  const scope = routedScope()
+  const board = withBoard('')
+
+  return async (id: number | string) => {
+    if (routedScope() === scope) {
+      await call(`/attachments/${id}${board}`, { method: 'DELETE' })
+    }
+  }
+}
 
 export const createBoard = (slug: string, name: string, projectId?: string) =>
   call<{ board: { slug: string } }>('/boards', {

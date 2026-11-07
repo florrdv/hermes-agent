@@ -145,6 +145,26 @@ export interface KanbanTaskDetail {
   links: { parents: string[]; children: string[] }
   link_tasks?: KanbanLinkTask[] | null
   runs: KanbanRun[]
+  /** A run recorded a Claude Code session (or tmux session), or one can be
+   *  inferred from its transcript (`session_available()` in
+   *  hermes_cli/kanban_claude_session.py). Absent on older backends. */
+  claude_session_available?: boolean
+}
+
+/** POST /tasks/{id}/open-session — `open_session()` in
+ *  hermes_cli/kanban_claude_session.py. `reason` names any ambiguous transcript
+ *  ids a `fresh` plan declined to guess between. */
+export interface OpenClaudeSessionResult {
+  task_id: string
+  mode: 'attach' | 'fresh' | 'resume' | 'resume-inferred'
+  argv: string[]
+  cwd: null | string
+  reason: string
+  command: string
+  shell_line: string
+  launched: boolean
+  error: null | string
+  launch_config: null | string
 }
 
 /** GET /boards — every board on disk + which one is the server's current. */
@@ -206,6 +226,86 @@ export interface BoardsResponse {
   boards: BoardMeta[]
   current: string
 }
+
+/** Who an entry of the Live feed comes from: the Hermes worker's own session,
+ *  the card (events + comments), a heartbeat stage note, or Claude Code. */
+export type TimelineSource = 'card' | 'claude' | 'hermes' | 'stage'
+
+export interface TimelineEntry {
+  /** Stable across polls; the merge dedupes on it. */
+  id: string
+  /** Epoch seconds. */
+  ts: number
+  source: TimelineSource
+  /** said | tool | prompt | note | comment | an event kind (completed, blocked, …). */
+  kind: string
+  text: string
+  /** Full text when `text` was clipped server-side. */
+  detail?: string
+}
+
+/** GET /tasks/:id/timeline — `cursor` goes back as `since` to get only newer entries. */
+export interface TaskTimeline {
+  task_id: string
+  status: string
+  cursor: string
+  now: null | { text: string; ts: number }
+  truncated: boolean
+  entries: TimelineEntry[]
+}
+
+/** A file the task's workspace changed since its base commit. `collapsed` marks
+ *  lockfiles / generated files whose diff is not loaded until asked for. */
+export interface ChangedFile {
+  path: string
+  /** Set on renames. */
+  old_path?: string
+  status: 'A' | 'D' | 'M' | 'R'
+  additions: number
+  deletions: number
+  binary: boolean
+  collapsed: boolean
+  untracked: boolean
+}
+
+interface ChangesUnavailable {
+  task_id: string
+  status: string
+  available: false
+  /** Why the workspace can't be diffed (no workspace, not a git work tree, …). */
+  reason: string
+}
+
+/** GET /tasks/:id/changes — the workspace vs the commit HEAD pointed at when the
+ *  first run started, uncommitted and untracked files included. */
+export type TaskChanges =
+  | ChangesUnavailable
+  | {
+      task_id: string
+      status: string
+      available: true
+      workspace: string
+      base: { sha: string; subject: string; source: 'merge_base' | 'run_start' }
+      head: { sha: string }
+      commits: { sha: string; subject: string }[]
+      dirty: boolean
+      totals: { files: number; additions: number; deletions: number }
+      files_truncated: boolean
+      files: ChangedFile[]
+    }
+
+/** GET /tasks/:id/changes?file= — one listed file's unified patch. */
+export type FilePatch =
+  | ChangesUnavailable
+  | {
+      task_id: string
+      status: string
+      available: true
+      path: string
+      patch: string
+      truncated: boolean
+      binary: boolean
+    }
 
 /** GET /tasks/:id/log — the worker's stdout/stderr tail. */
 export interface WorkerLog {

@@ -22,7 +22,6 @@ import {
   DropdownMenuTrigger,
   ErrorState,
   host,
-  isSubmitEnter,
   Loader,
   LogView,
   MessageTextContent,
@@ -36,7 +35,7 @@ import {
   useValue,
   writeClipboardText
 } from '@hermes/plugin-sdk'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { type ComponentProps, type ComponentType, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import {
   $boardSlug,
@@ -48,6 +47,7 @@ import {
   fetchProfiles,
   fetchTask,
   logKey,
+  openClaudeSession,
   patchTask,
   profilesKey,
   reassignTask,
@@ -57,6 +57,16 @@ import {
   uploadAttachment,
   useKanbanScope
 } from './api'
+import { ChatAboutButton } from './chat-about'
+import { ChangesTab } from './drawer-changes'
+import {
+  AttachmentImages,
+  CommentComposer,
+  CommentImage,
+  type UploadImage,
+  uploadImageAttachment
+} from './drawer-comments'
+import { LiveFeed } from './drawer-live'
 import { ModelOverrideField, overridePatch } from './model-override'
 import {
   type Diagnostic,
@@ -64,6 +74,7 @@ import {
   type KanbanAttachment,
   type KanbanEvent,
   type KanbanTaskDetail,
+  type OpenClaudeSessionResult,
   SEVERITY_TONE,
   type TaskEstimate,
   type WorkerLog
@@ -187,10 +198,11 @@ function eventText(event: KanbanEvent, k: KanbanText): { detail?: string; label:
 // rendering them raw left `**Goal:**` and backticks literal. Same renderer as
 // chat. `media={false}`: kanban text is not session-scoped, so `MEDIA:` paths
 // must not be resolved against the active gateway.
-function TaskMarkdown({ text }: { text: string }) {
+// `img` lets the comment thread paint the task's own attachments.
+function TaskMarkdown({ img, text }: { img?: ComponentType<ComponentProps<'img'>>; text: string }) {
   return (
     <div className="min-w-0 [&_.aui-md>:first-child]:mt-0 [&_.aui-md>:last-child]:mb-0" data-selectable-text="true">
-      <MessageTextContent media={false} text={text} />
+      <MessageTextContent img={img} media={false} text={text} />
     </div>
   )
 }
@@ -337,95 +349,6 @@ function AssigneeMenu({
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
-  )
-}
-
-// Mirrors the review pane's commit-message field: one row tall to start
-// (button-height), CSS field-sizing grows it with content, button hugs the
-// bottom edge as it grows.
-//
-// On a RUNNING task the worker polls its comment thread and folds new notes
-// into the live turn (OUT-OF-BAND steer), so a plain note reaches the agent
-// mid-run within a few seconds — no block/unblock dance. `onRequeue` is the
-// heavier option: post the note AND reclaim so the task restarts from scratch
-// with the note in context (use when the current run has gone off the rails).
-function CommentComposer({
-  onRequeue,
-  onSubmit,
-  pending,
-  running
-}: {
-  onRequeue?: (body: string) => void
-  onSubmit: (body: string) => void
-  pending: boolean
-  running?: boolean
-}) {
-  const k = useKanban()
-  const [body, setBody] = useState('')
-
-  const submit = () => {
-    const trimmed = body.trim()
-
-    if (trimmed && !pending) {
-      onSubmit(trimmed)
-      setBody('')
-    }
-  }
-
-  const requeue = () => {
-    const trimmed = body.trim()
-
-    if (trimmed && !pending && onRequeue) {
-      onRequeue(trimmed)
-      setBody('')
-    }
-  }
-
-  const empty = !body.trim() || pending
-  const sendLabel = running ? k.send : k.comment
-
-  // Sized like the new-project idea field (default control padding, inset icon
-  // action); a labelled text button floating inside the textarea read as part
-  // of the input.
-  return (
-    <div className="flex flex-col gap-1.5">
-      <div className="relative">
-        <Textarea
-          className="field-sizing-content max-h-40 resize-none pr-9 text-[0.8125rem]"
-          onChange={event => setBody(event.target.value)}
-          onKeyDown={event => {
-            if (isSubmitEnter(event) && !event.shiftKey) {
-              event.preventDefault()
-              submit()
-            }
-          }}
-          placeholder={running ? k.messageWorker : k.addComment}
-          value={body}
-        />
-        <Tip label={sendLabel}>
-          <Button
-            aria-label={sendLabel}
-            className="absolute top-1 right-1 text-muted-foreground/80 hover:text-foreground"
-            disabled={empty}
-            onClick={submit}
-            size="icon-xs"
-            type="button"
-            variant="ghost"
-          >
-            <Codicon name="arrow-up" size="0.85rem" />
-          </Button>
-        </Tip>
-      </div>
-      {running && onRequeue && (
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[0.625rem] leading-tight text-(--ui-text-quaternary)">{k.deliveredLive}</span>
-          <Button className="shrink-0" disabled={empty} onClick={requeue} size="xs" variant="outline">
-            <Codicon name="debug-restart" size="0.7rem" />
-            {k.requeueWithNote}
-          </Button>
-        </div>
-      )}
-    </div>
   )
 }
 
@@ -682,7 +605,9 @@ function LinkChips({
   )
 }
 
-/** The main column's feed: Comments (default) / Activity / Runs / Worker log,
+type FeedTab = 'activity' | 'changes' | 'comments' | 'live' | 'log' | 'runs'
+
+/** The main column's feed: Comments (default) / Live / Changes / Activity / Runs / Worker log,
  *  selected Jira-style with a segmented control ("Activity ▸ Show: …"). The
  *  control hides itself when only comments exist — nothing to switch to. */
 function FeedTabs({
@@ -691,6 +616,8 @@ function FeedTabs({
   log,
   onComment,
   onRequeue,
+  onUploadImage,
+  readAttachment,
   running
 }: {
   commentPending: boolean
@@ -698,24 +625,34 @@ function FeedTabs({
   log: null | WorkerLog
   onComment: (body: string) => void
   onRequeue: (body: string) => void
+  onUploadImage?: UploadImage
+  readAttachment?: (path: string) => Promise<string>
   running: boolean
 }) {
   const k = useKanban()
-  const [tab, setTab] = useState<'activity' | 'comments' | 'log' | 'runs'>('comments')
+  const [tab, setTab] = useState<FeedTab>('comments')
 
   const hasLog = !!log?.exists && !!log.content
-  const switchable = detail.events.length > 0 || detail.runs.length > 0 || hasLog
+  const hasWorkspace = !!detail.task.workspace_path
+  const switchable = detail.events.length > 0 || detail.runs.length > 0 || hasLog || hasWorkspace
+
+  const shown: Record<FeedTab, boolean> = {
+    comments: true,
+    live: detail.runs.length > 0,
+    changes: hasWorkspace,
+    activity: detail.events.length > 0,
+    runs: detail.runs.length > 0,
+    log: hasLog
+  }
 
   const tabs = [
     { id: 'comments' as const, label: k.comments(detail.comments.length) },
+    { id: 'live' as const, label: k.live },
+    { id: 'changes' as const, label: k.changes },
     { id: 'activity' as const, label: k.activity(detail.events.length) },
     { id: 'runs' as const, label: k.runs(detail.runs.length) },
     { id: 'log' as const, label: k.workerLog }
-  ].filter(
-    t =>
-      t.id === 'comments' ||
-      (t.id === 'activity' ? detail.events.length > 0 : t.id === 'runs' ? detail.runs.length > 0 : hasLog)
-  )
+  ].filter(t => shown[t.id])
 
   const help = (
     <Tip label={running ? k.commentsHelpRunning : k.commentsHelp}>
@@ -730,20 +667,41 @@ function FeedTabs({
       {tab === 'comments' && (
         <>
           {detail.comments.length > 0 && (
-            <ul className="flex flex-col gap-3">
-              {detail.comments.map(comment => (
-                <li className="flex flex-col gap-0.5" key={comment.id}>
-                  <div className="flex items-baseline gap-2 text-[0.75rem]">
-                    <span className="font-medium text-(--ui-text-secondary)">{comment.author}</span>
-                    <span className="text-[0.625rem] text-(--ui-text-quaternary)">{ago(comment.created_at)}</span>
-                  </div>
-                  <TaskMarkdown text={comment.body} />
-                </li>
-              ))}
-            </ul>
+            <AttachmentImages attachments={detail.attachments} readAttachment={readAttachment}>
+              {/* Comment images are thumbnails, not the chat's full-width previews. */}
+              <ul className="flex flex-col gap-3 [--image-preview-height:16rem] [--image-preview-max-width:24rem]">
+                {detail.comments.map(comment => (
+                  <li className="flex flex-col gap-0.5" key={comment.id}>
+                    <div className="flex items-baseline gap-2 text-[0.75rem]">
+                      <span className="font-medium text-(--ui-text-secondary)">{comment.author}</span>
+                      <span className="text-[0.625rem] text-(--ui-text-quaternary)">{ago(comment.created_at)}</span>
+                    </div>
+                    <TaskMarkdown img={CommentImage} text={comment.body} />
+                  </li>
+                ))}
+              </ul>
+            </AttachmentImages>
           )}
-          <CommentComposer onRequeue={onRequeue} onSubmit={onComment} pending={commentPending} running={running} />
+          {/* Keyed: a draft (and its in-flight uploads) belongs to one card. */}
+          <CommentComposer
+            key={detail.task.id}
+            onRequeue={onRequeue}
+            onSubmit={onComment}
+            // Backends without attachments would 404 the upload.
+            onUploadImage={Array.isArray(detail.attachments) ? onUploadImage : undefined}
+            pending={commentPending}
+            running={running}
+          />
         </>
+      )}
+      {tab === 'live' && <LiveFeed key={detail.task.id} running={running} taskId={detail.task.id} />}
+      {tab === 'changes' && (
+        <ChangesTab
+          key={detail.task.id}
+          running={running}
+          taskId={detail.task.id}
+          title={detail.task.title || detail.task.id}
+        />
       )}
       {tab === 'activity' && (
         <ScrollFade deps={detail.events.length} max="7rem">
@@ -828,6 +786,65 @@ function FeedTabs({
       </div>
       {body}
     </section>
+  )
+}
+
+const CLAUDE_OPENED: Record<OpenClaudeSessionResult['mode'], (k: KanbanText) => string> = {
+  attach: k => k.claudeAttached,
+  fresh: k => k.claudeOpenedFresh,
+  resume: k => k.claudeResumed,
+  'resume-inferred': k => k.claudeResumed
+}
+
+/** The open-session result as a toast. A launch that is not a plain
+ *  attach/resume carries the backend's reason (inferred transcript, or the
+ *  ambiguous candidate ids a fresh session declined to guess between); Warp
+ *  being unavailable hands the user the command to run themselves. */
+function notifyClaudeOpened(k: KanbanText, result: OpenClaudeSessionResult) {
+  if (!result.launched) {
+    host.notify({
+      kind: 'error',
+      title: k.claudeWarpFailed,
+      message: result.error || k.claudeWarpFailed,
+      detail: k.claudeRunItYourself(result.shell_line)
+    })
+
+    return
+  }
+
+  const explained = result.mode === 'fresh' || result.mode === 'resume-inferred'
+
+  host.notify({
+    kind: 'success',
+    message: CLAUDE_OPENED[result.mode]?.(k) ?? k.claudeOpenedFresh,
+    ...(explained && result.reason ? { detail: result.reason } : {})
+  })
+}
+
+/** Open the card's Claude Code session in Warp on the backend host
+ *  (`POST /tasks/{id}/open-session`): attach the live tmux session, else
+ *  resume the recorded one. Rendered only for a card a Claude Code session
+ *  was ever attached to (`claude_session_available`). */
+function OpenClaudeButton({ detail }: { detail: KanbanTaskDetail }) {
+  const k = useKanban()
+
+  const open = useMutation({
+    mutationFn: () => openClaudeSession(detail.task.id),
+    onError: err => host.notifyError(err, k.openClaude),
+    onSuccess: result => notifyClaudeOpened(k, result)
+  })
+
+  if (!detail.claude_session_available) {
+    return null
+  }
+
+  return (
+    <Tip label={k.openClaudeTip}>
+      <Button disabled={open.isPending} onClick={() => open.mutate()} size="xs" variant="outline">
+        <Codicon name="terminal" size="0.75rem" />
+        {k.openClaude}
+      </Button>
+    </Tip>
   )
 }
 
@@ -936,6 +953,17 @@ export function TaskDrawer({
     onSuccess: invalidate
   })
 
+  // Comment images: the composer owns pending + error feedback; a landed
+  // upload (and a discarded one) refreshes the sidebar list like a sidebar
+  // upload does.
+  const uploadImage: UploadImage = async (file, filename) => {
+    const image = await uploadImageAttachment(id!, file, filename)
+
+    invalidate()
+
+    return image && { ...image, discard: () => image.discard().then(invalidate) }
+  }
+
   if (!id) {
     return null
   }
@@ -988,45 +1016,49 @@ export function TaskDrawer({
             )}
             <div className="ml-auto flex items-center gap-0.5">
               {task && (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button aria-label={k.taskActions} size="icon-xs" variant="ghost">
-                      <Codicon name="ellipsis" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        void writeClipboardText(task.id)
-                        host.notify({ kind: 'info', message: k.copiedId(task.id) })
-                      }}
-                    >
-                      <Codicon name="copy" size="0.85rem" />
-                      {k.copyTaskId}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        void writeClipboardText(task.title || task.id)
-                        host.notify({ kind: 'info', message: k.copiedTitle })
-                      }}
-                    >
-                      <Codicon name="copy" size="0.85rem" />
-                      {k.copyTitle}
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onSelect={mutate(() => patchTask(task.id, { status: 'archived' }), onClose)}>
-                      <Codicon name="archive" size="0.85rem" />
-                      {k.archive}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      className="text-destructive"
-                      onSelect={mutate(() => deleteTask(task.id), onClose)}
-                    >
-                      <Codicon name="trash" size="0.85rem" />
-                      {k.delete}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                <>
+                  <ChatAboutButton detail={detail!} onOpened={onClose} />
+                  <OpenClaudeButton detail={detail!} />
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button aria-label={k.taskActions} size="icon-xs" variant="ghost">
+                        <Codicon name="ellipsis" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          void writeClipboardText(task.id)
+                          host.notify({ kind: 'info', message: k.copiedId(task.id) })
+                        }}
+                      >
+                        <Codicon name="copy" size="0.85rem" />
+                        {k.copyTaskId}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          void writeClipboardText(task.title || task.id)
+                          host.notify({ kind: 'info', message: k.copiedTitle })
+                        }}
+                      >
+                        <Codicon name="copy" size="0.85rem" />
+                        {k.copyTitle}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem onSelect={mutate(() => patchTask(task.id, { status: 'archived' }), onClose)}>
+                        <Codicon name="archive" size="0.85rem" />
+                        {k.archive}
+                      </DropdownMenuItem>
+                      <DropdownMenuItem
+                        className="text-destructive"
+                        onSelect={mutate(() => deleteTask(task.id), onClose)}
+                      >
+                        <Codicon name="trash" size="0.85rem" />
+                        {k.delete}
+                      </DropdownMenuItem>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </>
               )}
               <Button aria-label={k.close} onClick={onClose} size="icon-xs" variant="ghost">
                 <Codicon name="close" />
@@ -1095,6 +1127,8 @@ export function TaskDrawer({
                     log={log ?? null}
                     onComment={body => commentMut.mutate(body)}
                     onRequeue={body => requeueMut.mutate(body)}
+                    onUploadImage={uploadImage}
+                    readAttachment={detail.readAttachment}
                     running={running}
                   />
                 </div>

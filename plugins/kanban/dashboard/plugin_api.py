@@ -34,6 +34,7 @@ from hermes_cli.web_read_coalescing import coalesced_read
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_reopen as kbr
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_diagnostics as kd
 from hermes_cli.kanban_db import KANBAN_ATTACHMENT_MAX_BYTES, _collision_free_path, _safe_attachment_name
@@ -382,6 +383,7 @@ def get_task(
     board: Optional[str] = Query(None),
     run_state_type: Optional[str] = Query(None, description="With run_state_name: filter runs by column 'status' or 'outcome'"),
     run_state_name: Optional[str] = Query(None, description="With run_state_type: exact value for that run column")):
+    from hermes_cli import kanban_claude_session, kanban_claude_transcripts
     with _board_conn(board) as (board, conn):
         if (run_state_type is None) ^ (run_state_name is None):
             raise HTTPException(status_code=400, detail="run_state_type and run_state_name must be passed together or omitted")
@@ -406,7 +408,11 @@ def get_task(
             "child_results": [
                 {"id": c.id, "title": c.title, "status": c.status, "latest_summary": child_summaries.get(c.id), "result": c.result}
                 for c in children],
-            "runs": [asdict(r) for r in kanban_db.list_runs(conn, task_id, state_type=run_state_type, state_name=run_state_name)]}
+            "runs": [asdict(r) for r in kanban_db.list_runs(conn, task_id, state_type=run_state_type, state_name=run_state_name)],
+            # Gates the desktop drawer's "Open Claude Code"; judged on every run, not the filtered list.
+            "claude_session_available": kanban_claude_session.session_available(
+                task, kanban_db.list_runs(conn, task_id),
+                claude_projects_dir=kanban_claude_transcripts.default_projects_dir())}
 
 
 # --- POST /tasks ------------------------------------------------------------
@@ -585,7 +591,7 @@ def _drag_to(conn, task_id: str, s: str) -> bool:
         return kanban_db.unblock_task(conn, task_id)
     if current is not None and current.status == "review":
         return kanban_db.reopen_review_task(conn, task_id)
-    return _set_status_direct(conn, task_id, s)
+    return kbr.set_status_direct(conn, task_id, s)
 
 
 # Status verb dispatch shared by PATCH /tasks/{id} and POST /tasks/bulk: (conn, task_id,
@@ -739,59 +745,6 @@ def _parents_blocking_ready(conn: sqlite3.Connection, task_id: str) -> list:
     return [{"id": r["id"], "title": r["title"], "status": r["status"]} for r in rows]
 
 
-def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) -> bool:
-    """Direct status write for drag-drop moves without a structured verb (todo<->ready,
-    running<->ready) + a ``status`` event. Leaving ``running`` closes the run as 'reclaimed'
-    so attempt history isn't orphaned; the worker is killed only AFTER the txn commits."""
-    terminations: list[tuple[Optional[int], Optional[str], Optional[int]]] = []
-    effective_status = new_status
-    with kanban_db.write_txn(conn):
-        prev = conn.execute(
-            "SELECT status, current_run_id, worker_pid, claim_lock, worker_started_at FROM tasks WHERE id = ?",
-            (task_id,)).fetchone()
-        if prev is None:
-            return False
-        if prev["status"] == "running" and new_status == "ready":
-            resume_status = kanban_db._retry_status_for_run(conn, task_id, prev["current_run_id"])
-            if resume_status == "review":
-                effective_status = "review" if kanban_db._parents_satisfied(conn, task_id) else "todo"
-        # Never promote to 'ready' unless all parents are done/archived — otherwise the
-        # dispatcher spawns a child whose upstream work hasn't completed.
-        if effective_status == "ready" and not kanban_db._parents_satisfied(conn, task_id):
-            return False
-        was_running = prev["status"] == "running"
-        reopening_satisfied_parent = prev["status"] in {"done", "archived"} and effective_status not in {"done", "archived"}
-        cur = conn.execute(
-            "UPDATE tasks SET status = ?, "
-            "  claim_lock = CASE WHEN ? = 'running' THEN claim_lock ELSE NULL END, "
-            "  claim_expires = CASE WHEN ? = 'running' THEN claim_expires ELSE NULL END, "
-            "  worker_pid = CASE WHEN ? = 'running' THEN worker_pid ELSE NULL END "
-            "WHERE id = ?",
-            (effective_status,) * 4 + (task_id,))
-        if cur.rowcount != 1:
-            return False
-        run_id = None
-        if was_running and effective_status != "running" and prev["current_run_id"]:
-            run_id = kanban_db._end_run(
-                conn, task_id, outcome="reclaimed", status="reclaimed",
-                summary=f"status changed to {effective_status} (dashboard/direct)")
-            terminations.append((prev["worker_pid"], prev["claim_lock"], prev["worker_started_at"]))
-        conn.execute(
-            "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'status', ?, ?)",
-            (task_id, run_id, json.dumps({"status": effective_status, "requested_status": new_status}), int(time.time())))
-        if reopening_satisfied_parent:
-            # Domain-layer invalidation composes via a savepoint inside our txn and hands
-            # back worker terminations to perform post-commit.
-            result = kanban_db.invalidate_descendants_for_parent_reopen(conn, task_id, author="dashboard")
-            terminations.extend(result["terminations"])
-    for pid, claim_lock, started_at in terminations:
-        kanban_db._terminate_reclaimed_worker(pid, claim_lock, started_at=started_at)
-    # Re-opening something may have made children stale.
-    if effective_status in {"done", "ready", "review"}:
-        kanban_db.recompute_ready(conn)
-    return True
-
-
 # --- Comments / links -------------------------------------------------------
 
 class CommentBody(BaseModel):
@@ -806,7 +759,9 @@ def add_comment(task_id: str, payload: CommentBody, board: Optional[str] = Query
     with _board_conn(board) as (board, conn):
         _require_task(conn, task_id)
         kanban_db.add_comment(conn, task_id, author=payload.author or "dashboard", body=payload.body)
-        return {"ok": True}
+        reopened = kbr.reopen_on_comment(conn, task_id)
+        task = kanban_db.get_task(conn, task_id)
+        return {"ok": True, "reopened": reopened, "status": task.status if task else None}
 
 
 class LinkBody(BaseModel):
@@ -1013,6 +968,41 @@ def reclaim_task_endpoint(task_id: str, payload: ReclaimBody, board: Optional[st
         if not kanban_db.reclaim_task(conn, task_id, reason=payload.reason):
             raise _conflict(f"cannot reclaim {task_id}: not in a claimable state (not running, or unknown id)")
         return {"ok": True, "task_id": task_id}
+
+
+@router.post("/tasks/{task_id}/open-session")
+def open_session_endpoint(task_id: str, board: Optional[str] = Query(None)):
+    """Open the task's Claude Code session in Warp on the dashboard host
+    (``hermes kanban open-session``). Warp being unavailable is not an HTTP error: the body
+    carries ``launched: false``, ``error`` and the command so the UI can show it."""
+    from hermes_cli import kanban_claude_session
+
+    with _board_conn(board) as (board, conn), _map_errors(404, LookupError):
+        return kanban_claude_session.open_session(conn, task_id)
+
+
+@router.get("/tasks/{task_id}/timeline")
+def task_timeline_endpoint(task_id: str, since: Optional[str] = Query(None),
+                           limit: int = Query(300, ge=1, le=2000), board: Optional[str] = Query(None)):
+    """The card's merged Live feed (card events/comments, stage notes, the Hermes worker's
+    session, Claude Code transcripts), read-only. ``since`` is the previous response's
+    ``cursor``: only entries past it come back."""
+    from hermes_cli import kanban_timeline
+
+    board = _resolve_board(board)
+    with _map_errors(404, LookupError), _value_error_400():
+        return kanban_timeline.task_timeline(task_id, board=board, since=since, limit=limit)
+
+
+@router.get("/tasks/{task_id}/changes")
+def task_changes_endpoint(task_id: str, file: Optional[str] = Query(None), board: Optional[str] = Query(None)):
+    """The task workspace's code changes since the commit its first run started from (read-only
+    git); ``file`` returns that one file's unified patch. Not a git work tree → ``available: false``."""
+    from hermes_cli import kanban_changes
+
+    board = _resolve_board(board)
+    with _map_errors(404, LookupError):
+        return kanban_changes.task_changes(task_id, board=board, file=file)
 
 
 class SpecifyBody(BaseModel):

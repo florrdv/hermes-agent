@@ -2,6 +2,7 @@ import { ActionBarPrimitive, BranchPickerPrimitive, MessagePrimitive, useAuiStat
 import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
+import { useSpectatorTranscript } from '@/app/chat/use-worker-session'
 import { DirectiveContent } from '@/components/assistant-ui/directive-text'
 import { isAttachmentRef } from '@/components/assistant-ui/reference-kinds'
 import {
@@ -29,7 +30,6 @@ import { $touchPointer, isTouchInteraction } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { $gateway } from '@/store/gateway'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
-import { isWatchWindow } from '@/store/windows'
 
 /** True when the user has a live text highlight (drag-select / triple-click). */
 export function hasTextSelection(): boolean {
@@ -499,10 +499,11 @@ export const UserMessage: FC<{
     [react]
   )
 
-  // Watch windows spectate a subagent run driven elsewhere — prompts can't be
-  // edited, restored, or stopped from here. The bubble stays a button that
-  // toggles the 2-line clamp so long prompts are still fully readable.
-  const readOnly = isWatchWindow()
+  // Watch windows spectate a subagent run driven elsewhere, and a kanban
+  // worker's transcript is steered from its card — prompts can't be edited,
+  // restored, or stopped from here. The bubble stays a button that toggles the
+  // 2-line clamp so long prompts are still fully readable.
+  const readOnly = useSpectatorTranscript()
   const { bodyClamped, clampActive, clampInnerRef, expanded, setExpanded } = useUserBubbleClamp(readOnly, touch)
 
   // Injected background-process notification, not a human prompt — render the

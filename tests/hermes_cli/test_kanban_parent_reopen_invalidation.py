@@ -11,7 +11,7 @@ assumed its result" (M3). These tests pin:
   (the same helper the reclaim paths use),
 * ``consecutive_failures`` resets to 0 (deliberate operator action —
   opposite of the review-loop rule pinned in M2), and
-* the dashboard ``_set_status_direct`` reopen path and the DB function
+* the dashboard ``kanban_db_reopen.set_status_direct`` reopen path and the DB function
   produce identical descendant outcomes.
 """
 
@@ -190,7 +190,7 @@ def test_dashboard_and_db_paths_produce_identical_outcomes(tmp_path, monkeypatch
     dash_parent, dash_child = build_graph("dash")
     db_parent, db_child = build_graph("db")
 
-    # Surface 1: dashboard drag (done -> todo) via _set_status_direct.
+    # Surface 1: dashboard drag (done -> todo) via kanban_db_reopen.set_status_direct.
     r = client.patch(
         f"/api/plugins/kanban/tasks/{dash_parent}", json={"status": "todo"},
     )

@@ -41,7 +41,7 @@ def _pin_first():
     from hermes_cli import kanban_db
     return kanban_db.pin_first_board_resolution()
 
-# "status" covers dashboard drag-drop and `_set_status_direct()`.
+# "status" covers dashboard drag-drop and `kanban_db_reopen.set_status_direct()`.
 # ``review_requested`` wakes the origin like a block but is not one;
 # the task is not archived so later review cycles keep notifying.
 TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "status", "archived", "unblocked", "block_loop_detected", "review_requested", "changes_requested")

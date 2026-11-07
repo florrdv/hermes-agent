@@ -6,6 +6,7 @@ offers "Open Claude Code" on cards that had one."""
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
 import sys
@@ -15,11 +16,19 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from hermes_cli import kanban_claude_session as kcs
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli import kanban_warp
 from hermes_cli.kanban_claude_transcripts import project_slug
+
+
+# The plugin late-imports these per request; resolve them the same way at test time so a
+# patch lands on the module it will read even after another test re-imported hermes_cli.
+def _kcs():
+    return importlib.import_module("hermes_cli.kanban_claude_session")
+
+
+def _warp():
+    return importlib.import_module("hermes_cli.kanban_warp")
 
 
 def _load_plugin_router():
@@ -39,7 +48,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     kb.init_db()
-    monkeypatch.setattr(kcs, "tmux_session_alive", lambda name: False)
+    monkeypatch.setattr(_kcs(), "tmux_session_alive", lambda name: False)
     app = FastAPI()
     app.include_router(_load_plugin_router(), prefix="/api/plugins/kanban")
     return TestClient(app)
@@ -50,14 +59,14 @@ def _task_with_session(tmp_path) -> str:
         tid = kb.create_task(conn, title="t", assignee="claude-coder", workspace_kind="dir",
                              workspace_path=str(tmp_path))
         kb.claim_task(conn, tid, claimer=kb._claimer_id())
-        kcs.record_claude_session(conn, tid, session_id="sess-7", cwd=str(tmp_path))
+        _kcs().record_claude_session(conn, tid, session_id="sess-7", cwd=str(tmp_path))
     return tid
 
 
 def test_open_session_launches_resolved_plan(client, tmp_path, monkeypatch):
     tid = _task_with_session(tmp_path)
     launched = []
-    monkeypatch.setattr(kanban_warp, "launch_in_warp",
+    monkeypatch.setattr(_warp(), "launch_in_warp",
                         lambda plan: launched.append(plan) or tmp_path / "hermes_x.toml")
 
     r = client.post(f"/api/plugins/kanban/tasks/{tid}/open-session")
@@ -72,8 +81,8 @@ def test_open_session_launches_resolved_plan(client, tmp_path, monkeypatch):
 
 def test_open_session_attach_command_is_quoted_for_zsh(client, tmp_path, monkeypatch):
     tid = _task_with_session(tmp_path)
-    monkeypatch.setattr(kcs, "tmux_session_alive", lambda name: True)
-    monkeypatch.setattr(kanban_warp, "launch_in_warp", lambda plan: tmp_path / "hermes_x.toml")
+    monkeypatch.setattr(_kcs(), "tmux_session_alive", lambda name: True)
+    monkeypatch.setattr(_warp(), "launch_in_warp", lambda plan: tmp_path / "hermes_x.toml")
 
     body = client.post(f"/api/plugins/kanban/tasks/{tid}/open-session").json()
 
@@ -85,9 +94,9 @@ def test_open_session_without_warp_returns_command_to_run(client, tmp_path, monk
     tid = _task_with_session(tmp_path)
 
     def _unavailable(plan):
-        raise kanban_warp.WarpUnavailable("opening in Warp is supported on macOS only")
+        raise _warp().WarpUnavailable("opening in Warp is supported on macOS only")
 
-    monkeypatch.setattr(kanban_warp, "launch_in_warp", _unavailable)
+    monkeypatch.setattr(_warp(), "launch_in_warp", _unavailable)
 
     body = client.post(f"/api/plugins/kanban/tasks/{tid}/open-session").json()
 
@@ -97,7 +106,7 @@ def test_open_session_without_warp_returns_command_to_run(client, tmp_path, monk
 
 
 def test_open_session_unknown_task_is_404(client, monkeypatch):
-    monkeypatch.setattr(kanban_warp, "launch_in_warp", lambda plan: pytest.fail("must not launch"))
+    monkeypatch.setattr(_warp(), "launch_in_warp", lambda plan: pytest.fail("must not launch"))
     assert client.post("/api/plugins/kanban/tasks/t_missing/open-session").status_code == 404
 
 
@@ -123,7 +132,7 @@ def test_task_detail_reports_a_recorded_claude_session(client, tmp_path):
 def test_task_detail_reports_a_recorded_tmux_session(client, tmp_path):
     tid = _claimed_task(tmp_path)
     with kbc.connect_closing() as conn:
-        kcs.record_claude_session(conn, tid, tmux=f"hc-{tid}")
+        _kcs().record_claude_session(conn, tid, tmux=f"hc-{tid}")
 
     assert _task_detail(client, tid)["claude_session_available"] is True
 

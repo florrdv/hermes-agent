@@ -282,6 +282,9 @@ _SPECS = [
         _arg("text", nargs="+", help="Comment body"),
         _arg("--author", help="Author name (default: $HERMES_PROFILE or 'user')"),
         _arg("--max-len", type=int, help="Trim the stored comment body to this many characters"),
+        _arg("--reopen", action="store_true",
+             help="Also reopen a blocked/scheduled/review/done card to ready (todo if parents are open); "
+                  "running cards are never touched"),
     ], help="Append a comment"),
     _cmd("attach", [
         _TASK_ID,

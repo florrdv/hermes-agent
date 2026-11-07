@@ -1,0 +1,83 @@
+"""Operator status moves shared by the dashboard API and the CLI: the direct drag-drop
+write and the "a human comment reopens the card" rule."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from typing import Optional
+
+from hermes_cli import kanban_db as kb
+
+
+def set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) -> bool:
+    """Direct status write for drag-drop moves without a structured verb (todo<->ready,
+    running<->ready, done->ready) + a ``status`` event. Leaving ``running`` closes the run as
+    'reclaimed' so attempt history isn't orphaned; the worker is killed only AFTER the txn commits."""
+    terminations: list[tuple[Optional[int], Optional[str], Optional[int]]] = []
+    effective_status = new_status
+    with kb.write_txn(conn):
+        prev = conn.execute(
+            "SELECT status, current_run_id, worker_pid, claim_lock, worker_started_at FROM tasks WHERE id = ?",
+            (task_id,)).fetchone()
+        if prev is None:
+            return False
+        if prev["status"] == "running" and new_status == "ready":
+            resume_status = kb._retry_status_for_run(conn, task_id, prev["current_run_id"])
+            if resume_status == "review":
+                effective_status = "review" if kb._parents_satisfied(conn, task_id) else "todo"
+        # Never promote to 'ready' unless all parents are done/archived — otherwise the
+        # dispatcher spawns a child whose upstream work hasn't completed.
+        if effective_status == "ready" and not kb._parents_satisfied(conn, task_id):
+            return False
+        was_running = prev["status"] == "running"
+        reopening_satisfied_parent = prev["status"] in {"done", "archived"} and effective_status not in {"done", "archived"}
+        cur = conn.execute(
+            "UPDATE tasks SET status = ?, "
+            "  claim_lock = CASE WHEN ? = 'running' THEN claim_lock ELSE NULL END, "
+            "  claim_expires = CASE WHEN ? = 'running' THEN claim_expires ELSE NULL END, "
+            "  worker_pid = CASE WHEN ? = 'running' THEN worker_pid ELSE NULL END "
+            "WHERE id = ?",
+            (effective_status,) * 4 + (task_id,))
+        if cur.rowcount != 1:
+            return False
+        run_id = None
+        if was_running and effective_status != "running" and prev["current_run_id"]:
+            run_id = kb._end_run(
+                conn, task_id, outcome="reclaimed", status="reclaimed",
+                summary=f"status changed to {effective_status} (dashboard/direct)")
+            terminations.append((prev["worker_pid"], prev["claim_lock"], prev["worker_started_at"]))
+        conn.execute(
+            "INSERT INTO task_events (task_id, run_id, kind, payload, created_at) VALUES (?, ?, 'status', ?, ?)",
+            (task_id, run_id, json.dumps({"status": effective_status, "requested_status": new_status}), int(time.time())))
+        if reopening_satisfied_parent:
+            # Domain-layer invalidation composes via a savepoint inside our txn and hands
+            # back worker terminations to perform post-commit.
+            result = kb.invalidate_descendants_for_parent_reopen(conn, task_id, author="dashboard")
+            terminations.extend(result["terminations"])
+    for pid, claim_lock, started_at in terminations:
+        kb._terminate_reclaimed_worker(pid, claim_lock, started_at=started_at)
+    # Re-opening something may have made children stale.
+    if effective_status in {"done", "ready", "review"}:
+        kb.recompute_ready(conn)
+    return True
+
+
+def reopen_on_comment(conn: sqlite3.Connection, task_id: str) -> bool:
+    """A human comment on a ``blocked``/``scheduled``/``review``/``done`` card is new input for
+    the worker: send it back to ``ready`` through the same verbs drag-to-Ready uses. Parents not
+    done land it in ``todo`` (re-gated). A ``running`` card is never touched (the comment reaches
+    the live worker). Workers commenting on other cards via the CLI must not reach this path,
+    so ``hermes kanban comment`` only calls it with ``--reopen``."""
+    task = kb.get_task(conn, task_id)
+    if task is None or task.status not in ("blocked", "scheduled", "review", "done"):
+        return False
+    if task.status == "done":
+        return set_status_direct(conn, task_id, kb._landing_status_after_parents(conn, task_id))
+    if task.status in ("blocked", "scheduled") and not kb.unblock_task(conn, task_id):
+        return False
+    # unblock_task restores ``review`` when the task was blocked out of review; the comment
+    # still asks for rework, so finish the reopen.
+    if kb.get_task(conn, task_id).status == "review":
+        return kb.reopen_review_task(conn, task_id)
+    return True

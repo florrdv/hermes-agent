@@ -486,14 +486,25 @@ def _to_done(conn, tid):
     assert kb.complete_task(conn, tid, result="done")
 
 
+def _to_scheduled(conn, tid):
+    assert kb.schedule_task(conn, tid, reason="later")
+
+
+def _to_archived(conn, tid):
+    assert kb.archive_task(conn, tid)
+
+
 @pytest.mark.parametrize(("setup", "before", "after", "reopened"), [
     (_to_blocked, "blocked", "ready", True),
+    (_to_scheduled, "scheduled", "ready", True),
     (_to_review, "review", "ready", True),
+    (_to_done, "done", "ready", True),
     (_to_running, "running", "running", False),
-    (_to_done, "done", "done", False),
+    (_to_archived, "archived", "archived", False),
 ])
-def test_ui_comment_reopens_blocked_and_review(client, setup, before, after, reopened):
-    """A human comment is new input: blocked/review go back to ready; other states stay put."""
+def test_ui_comment_reopens_finished_or_parked_cards(client, setup, before, after, reopened):
+    """A human comment is new input: blocked/scheduled/review/done go back to ready; a running
+    card keeps its live worker and archived stays archived."""
     with kbc.connect() as conn:
         tid = kb.create_task(conn, title="x", assignee="worker")
         setup(conn, tid)
@@ -505,6 +516,18 @@ def test_ui_comment_reopens_blocked_and_review(client, setup, before, after, reo
     with kbc.connect() as conn:
         assert kb.get_task(conn, tid).status == after
         assert [c.body for c in kb.list_comments(conn, tid)] == ["try the other API"]
+
+def test_ui_comment_on_done_card_with_open_parent_lands_in_todo(client):
+    """Same re-gate as drag-to-Ready: an unfinished parent parks the reopened card in todo."""
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="open parent", assignee="worker")
+        child = kb.create_task(conn, title="done child", assignee="worker")
+        _to_done(conn, child)
+        with kb.write_txn(conn):  # a dependency added after the child finished
+            conn.execute("INSERT INTO task_links (parent_id, child_id) VALUES (?, ?)", (parent, child))
+    r = client.post(f"/api/plugins/kanban/tasks/{child}/comments", json={"body": "redo"})
+    assert r.json() == {"ok": True, "reopened": True, "status": "todo"}
+
 
 # ---------------------------------------------------------------------------
 # Dispatch nudge

@@ -19,6 +19,7 @@ from typing import Optional
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
 from hermes_cli import kanban_db_dispatch as kbd
+from hermes_cli import kanban_db_reopen as kbr
 from hermes_cli import kanban_db_workspace as kbw
 from hermes_cli import kanban_db_notify as kbn
 from hermes_cli import kanban_swarm as ks
@@ -759,7 +760,11 @@ def _cmd_comment(args: argparse.Namespace) -> int:
     author = args.author or _profile_author()
     with kbc.connect_closing() as conn:
         kb.add_comment(conn, args.task_id, author, body)
+        reopened = args.reopen and kbr.reopen_on_comment(conn, args.task_id)
+        status = reopened and kb.get_task(conn, args.task_id).status
     print(f"Comment added to {args.task_id}")
+    if reopened:
+        print(f"reopened → {status}")
     return 0
 
 

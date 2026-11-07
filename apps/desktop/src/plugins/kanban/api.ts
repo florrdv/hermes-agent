@@ -475,8 +475,9 @@ export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
     })
   )
 
-/** A comment on a blocked/review card sends it back to ready (`reopened`), so
- *  it nudges the dispatcher like a status move. */
+/** A comment on a blocked/scheduled/review/done card sends it back to ready
+ *  (`todo` while a parent is open; `reopened` + `status` report it), so it
+ *  nudges the dispatcher like a status move. Running cards stay running. */
 export const addComment = (id: string, body: string) =>
   nudged(
     call<{ ok: boolean; reopened?: boolean; status?: string | null }>(withBoard(`/tasks/${id}/comments`), {

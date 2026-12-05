@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple, Optional
 
+from session_rules.turns import flatten_message_text
+
 CARRIER_TYPE = "hermes.native_assistant"
 _GEMINI_KEY = "extra_content"
 
@@ -58,6 +60,12 @@ def thought_signature(extra: Any) -> Optional[str]:
     return sig if isinstance(sig, str) and sig.strip() else None
 
 
+def _is_gemini_thought(extra: Any) -> bool:
+    """``extra_content.google.thought``: the Gemini OpenAI-compat/Vertex flag on a thought-summary part."""
+    google = extra.get("google") if isinstance(extra, dict) else None
+    return isinstance(google, dict) and google.get("thought") is True
+
+
 def carrier_record(assistant_message: Any) -> Optional[dict]:
     """The private ``reasoning_details`` record for one response message, or None when it has no carrier."""
     record: dict[str, Any] = {}
@@ -81,9 +89,16 @@ class StreamCarriers:
         self.opaque: dict[str, str] = {}
         self.text_parts: dict[str, list[str]] = {}
 
-    def feed(self, delta: Any, reasoning: Optional[str]) -> Optional[str]:
-        """Absorb one delta; returns ``reasoning``, else its first declared text-carrier fragment (readable reasoning)."""
-        self.signature = thought_signature(field(delta, _GEMINI_KEY)) or self.signature
+    def feed(self, delta: Any, reasoning: Optional[str]) -> tuple[Optional[str], str]:
+        """Absorb one delta; returns ``(reasoning, answer text)``. Reasoning is ``reasoning``, else the content of a
+        Gemini thought part (OpenAI-compat/Vertex stream thought summaries as ``content`` flagged
+        ``extra_content.google.thought`` when ``include_thoughts`` is on), else the first declared text-carrier
+        fragment."""
+        extra = field(delta, _GEMINI_KEY)
+        content = flatten_message_text(getattr(delta, "content", None), sep="")
+        if content and _is_gemini_thought(extra):
+            reasoning, content = content if reasoning is None else reasoning, ""
+        self.signature = thought_signature(extra) or self.signature
         for key in self.opaque_keys:
             opaque = field(delta, key)
             if isinstance(opaque, str) and opaque:
@@ -93,7 +108,7 @@ class StreamCarriers:
             if isinstance(text, str) and text:
                 self.text_parts.setdefault(key, []).append(text)
                 reasoning = text if reasoning is None else reasoning
-        return reasoning
+        return reasoning, content
 
     def apply(self, response: Any) -> None:
         choices = getattr(response, "choices", None)

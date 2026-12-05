@@ -3040,8 +3040,8 @@ class _StreamingCall(StreamingWaitMonitor):
             # whose deltas carry only this field otherwise trips the empty-stream guard (#56516).
             if reasoning_text is None and isinstance(getattr(delta, "model_extra", None), dict):
                 reasoning_text = delta.model_extra.get("reasoning_content") or delta.model_extra.get("reasoning")
-            # A profile-declared text carrier doubles as the readable reasoning.
-            reasoning_text = carriers.feed(delta, reasoning_text)
+            # A profile-declared text carrier or a Gemini thought part doubles as the readable reasoning.
+            reasoning_text, delta_content = carriers.feed(delta, reasoning_text)
             if reasoning_text:
                 # Summary-part models omit the separator between markdown blocks; re-insert it.
                 reasoning_text = separate_glued_reasoning_blocks(
@@ -3085,9 +3085,8 @@ class _StreamingCall(StreamingWaitMonitor):
             if isinstance(delta_refusal, str) and delta_refusal:
                 refusal_parts.append(delta_refusal)
 
-            # Text (list-of-blocks deltas flattened once); possible echoed SSE is
-            # buffered until it can be judged.
-            delta_content = flatten_message_text(getattr(delta, "content", None), sep="")
+            # Text (list-of-blocks deltas flattened once, by ``carriers.feed``); possible
+            # echoed SSE is buffered until it can be judged.
             if delta_content:
                 content_parts.append(delta_content)
                 if content_watch.feed(delta_content):
